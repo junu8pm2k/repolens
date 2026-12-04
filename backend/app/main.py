@@ -15,6 +15,7 @@ from app.api.routes import (
     feedback,
     issues,
     knowledge,
+    project_diagrams,
     project_index,
     pull_requests,
     rag,
@@ -122,6 +123,9 @@ def create_app() -> FastAPI:
     )
     app.include_router(
         project_index.router, prefix="/api/repos", tags=["project_index"]
+    )
+    app.include_router(
+        project_diagrams.router, prefix="/api/repos", tags=["project_diagrams"]
     )
     app.include_router(rag.router, prefix="/api/rag", tags=["rag"])
     app.include_router(code_graph.router, prefix="/api", tags=["code_graph"])

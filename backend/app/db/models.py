@@ -136,6 +136,18 @@ class ProjectIndexState(Base):
     repo: Mapped[Repository] = relationship()
 
 
+class ProjectDiagramSet(Base):
+    __tablename__ = "project_diagram_sets"
+
+    repo_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("repositories.id"), primary_key=True
+    )
+    source_fingerprint: Mapped[str] = mapped_column(String(64))
+    diagrams: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    model: Mapped[str] = mapped_column(String(200))
+    generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class Conversation(Base):
     __tablename__ = "conversations"
 

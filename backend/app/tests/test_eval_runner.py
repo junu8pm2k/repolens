@@ -1,6 +1,7 @@
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -16,6 +17,9 @@ from app.schemas.evals import EvalRunRequest
 from app.services.agents.chat_agent import ChatAgent
 from app.services.evals.ragas_runner import (
     CORE_RAGAS_METRICS,
+    DocumentSummaryFacts,
+    DocumentSummaryVerdict,
+    RagasCollectionsScorer,
     RagEvalCase,
     _default_cases,
     _ensure_ragas_compatibility,
@@ -55,6 +59,77 @@ def test_ragas_collections_api_imports_with_current_langchain() -> None:
     assert all(
         [AnswerRelevancy, ContextPrecision, ContextRecall, Faithfulness]
     )
+
+
+@pytest.mark.parametrize(
+    ("base_url", "extra_body"),
+    [
+        ("https://api.deepseek.com/v1", {"thinking": {"type": "disabled"}}),
+        ("https://other.example/v1", None),
+    ],
+)
+def test_deepseek_judge_reserves_output_for_structured_scores(
+    monkeypatch, base_url, extra_body
+) -> None:
+    monkeypatch.setattr(settings, "ragas_judge_api_key", "test-key")
+    monkeypatch.setattr(settings, "ragas_judge_base_url", base_url)
+    monkeypatch.setattr(settings, "ragas_judge_model", "deepseek-flash")
+
+    scorer = RagasCollectionsScorer()
+    model_options = scorer.metrics["context_recall"].llm.model_args
+
+    assert model_options.get("extra_body") == extra_body
+    assert model_options["max_tokens"] == settings.ragas_judge_max_tokens
+    assert (
+        "main language" in scorer.document_answer_relevancy.prompt.instruction
+    )
+    assert (
+        "main language"
+        not in scorer.metrics["answer_relevancy"].prompt.instruction
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("achieved", [True, False])
+async def test_document_summary_goal_scores_answer_and_keeps_reason(
+    achieved,
+) -> None:
+    class FakeJudge:
+        async def agenerate(self, prompt, schema):
+            payload = json.loads(prompt.split("\n", 1)[1])
+            if schema is DocumentSummaryFacts:
+                assert "answer" not in payload
+                return schema(facts=["待核对", "工具不重放"])
+            assert schema is DocumentSummaryVerdict
+            assert payload == {
+                "question": "总结恢复限制",
+                "answer": "重启后待核对。",
+                "excerpt": "重启后待核对，不重放工具。",
+                "required_facts": {"1": "待核对", "2": "工具不重放"},
+            }
+            return schema(
+                covered_fact_numbers=[1, 2] if achieved else [1],
+                has_material_error_or_scope_violation=False,
+                reason="核对了重启行为。",
+            )
+
+    scorer = RagasCollectionsScorer.__new__(RagasCollectionsScorer)
+    scorer.metrics = {"agent_goal_accuracy": SimpleNamespace(llm=FakeJudge())}
+    scores, errors, reasons = await scorer.score(
+        user_input="总结恢复限制",
+        response="重启后待核对。",
+        retrieved_contexts=[],
+        reference="重启后待核对，不重放工具。",
+        tool_calls=[],
+        tool_observations=[],
+        expected_tool_calls=[],
+        metric_names={"agent_goal_accuracy"},
+        reference_is_excerpt=True,
+    )
+
+    assert scores == {"agent_goal_accuracy": float(achieved)}
+    assert not errors
+    assert reasons == {"agent_goal_accuracy": "核对了重启行为。"}
 
 
 def test_faithfulness_chunking_keeps_all_answer_content() -> None:
@@ -357,6 +432,7 @@ class RecordingScorer:
                 "agent_goal_accuracy": 1.0,
             },
             {},
+            {},
         )
 
 
@@ -369,7 +445,7 @@ class RetryScorer:
 
     async def score(self, **kwargs):
         self.metric_names = kwargs["metric_names"]
-        return ({"faithfulness": 0.99}, {})
+        return ({"faithfulness": 0.99}, {}, {})
 
 
 @pytest.mark.asyncio

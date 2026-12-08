@@ -1,7 +1,8 @@
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -76,65 +77,116 @@ async def search_code_graph(
     limit: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
     _user: User = Depends(require_permission("repo:read")),
+    scope: Literal["all", "default"] = "all",
+    symbol_id: UUID | None = None,
+    include_details: bool = True,
 ) -> dict:
     repo = db.get(Repository, repo_id)
     if repo is None:
         raise HTTPException(status_code=404, detail="未找到仓库")
     text = q.strip()
     query = db.query(CodeSymbol).filter(CodeSymbol.repo_id == repo_id)
+    relation_query = db.query(CodeRelation).filter(
+        CodeRelation.repo_id == repo_id
+    )
     if pr_id:
         query = query.filter(CodeSymbol.pr_id == pr_id)
+        relation_query = relation_query.filter(CodeRelation.pr_id == pr_id)
     if pr_number:
         query = query.filter(CodeSymbol.pr_number == pr_number)
-    if text:
-        query = query.filter(
-            or_(CodeSymbol.name.contains(text), CodeSymbol.path.contains(text))
+        relation_query = relation_query.filter(
+            CodeRelation.pr_number == pr_number
         )
+    if scope == "default" and not (pr_id or pr_number):
+        query = query.filter(
+            CodeSymbol.pr_id.is_(None), CodeSymbol.pr_number.is_(None)
+        )
+        relation_query = relation_query.filter(
+            CodeRelation.pr_id.is_(None), CodeRelation.pr_number.is_(None)
+        )
+        if repo.default_branch:
+            query = query.filter(
+                or_(
+                    CodeSymbol.branch == repo.default_branch,
+                    CodeSymbol.branch.is_(None),
+                )
+            )
+            relation_query = relation_query.filter(
+                or_(
+                    CodeRelation.branch == repo.default_branch,
+                    CodeRelation.branch.is_(None),
+                )
+            )
+    if symbol_id is not None:
+        query = query.filter(CodeSymbol.id == symbol_id)
+    if text:
+        keyword = text.lower()
+        name = func.lower(CodeSymbol.name)
+        path = func.lower(CodeSymbol.path)
+        query = query.filter(
+            or_(
+                name.contains(keyword, autoescape=True),
+                path.contains(keyword, autoescape=True),
+            )
+        ).order_by(
+            case(
+                (name == keyword, 0),
+                (path == keyword, 1),
+                (name.startswith(keyword, autoescape=True), 2),
+                else_=3,
+            )
+        )
+    total_symbols = query.order_by(None).count()
     symbols = (
-        query.order_by(CodeSymbol.path.asc(), CodeSymbol.start_line.asc())
+        query.order_by(CodeSymbol.path, CodeSymbol.start_line, CodeSymbol.id)
         .limit(limit)
         .all()
     )
+    result = {
+        "query": text,
+        "total_symbols": total_symbols,
+        "symbols": symbols,
+        "relations": [],
+        "documents": [],
+    }
+    if not symbols or not include_details:
+        return result
     symbol_ids = [item.id for item in symbols]
-    relations = []
-    if symbol_ids:
-        rows = (
-            db.query(CodeRelation)
-            .filter(
-                CodeRelation.repo_id == repo_id,
-                CodeRelation.pr_id == pr_id if pr_id else True,
-                CodeRelation.pr_number == pr_number if pr_number else True,
-                or_(
-                    CodeRelation.source_symbol_id.in_(symbol_ids),
-                    CodeRelation.target_symbol_id.in_(symbol_ids),
-                    CodeRelation.target_name.in_(
-                        [item.name for item in symbols]
-                    ),
-                ),
-            )
-            .limit(limit * 4)
-            .all()
+    relation_matches = [
+        CodeRelation.source_symbol_id.in_(symbol_ids),
+        CodeRelation.target_symbol_id.in_(symbol_ids),
+        CodeRelation.target_name.in_([item.name for item in symbols]),
+    ]
+    if symbol_id is not None:
+        relation_matches.append(CodeRelation.path == symbols[0].path)
+    rows = (
+        relation_query.filter(or_(*relation_matches))
+        .order_by(
+            CodeRelation.relation_type, CodeRelation.path, CodeRelation.id
         )
-        relations = [
-            {
-                "id": str(row.id),
-                "source_symbol_id": str(row.source_symbol_id)
-                if row.source_symbol_id
-                else None,
-                "target_symbol_id": str(row.target_symbol_id)
-                if row.target_symbol_id
-                else None,
-                "source_name": row.source_name,
-                "target_name": row.target_name,
-                "relation_type": row.relation_type,
-                "path": row.path,
-                "branch": row.branch,
-                "pr_id": str(row.pr_id) if row.pr_id else None,
-                "pr_number": row.pr_number,
-                "metadata": row.meta or {},
-            }
-            for row in rows
-        ]
+        .limit(limit * 4)
+        .all()
+    )
+    result["relations"] = [
+        {
+            "id": str(row.id),
+            "source_symbol_id": str(row.source_symbol_id)
+            if row.source_symbol_id
+            else None,
+            "target_symbol_id": str(row.target_symbol_id)
+            if row.target_symbol_id
+            else None,
+            "source_name": row.source_name,
+            "target_name": row.target_name,
+            "relation_type": row.relation_type,
+            "path": row.path,
+            "branch": row.branch,
+            "pr_id": str(row.pr_id) if row.pr_id else None,
+            "pr_number": row.pr_number,
+            "metadata": row.meta or {},
+        }
+        for row in rows
+    ]
     documents = []
     checkout_path = repository_checkout_path(repo)
     selected_pr = None
@@ -147,14 +199,24 @@ async def search_code_graph(
             .order_by(PullRequest.id)
             .first()
         )
-    if selected_pr and selected_pr.repo_id == repo_id:
+    if pr_id or pr_number:
+        if selected_pr is None or selected_pr.repo_id != repo_id:
+            return result
         snapshot_path = pr_worktree_path(repo, selected_pr)
-        if snapshot_path.exists():
-            checkout_path = snapshot_path
+        if not snapshot_path.is_dir():
+            return result
+        checkout_path = snapshot_path
     if checkout_path.exists():
-        for symbol in symbols[:limit]:
+        line_count = 24 if symbol_id is not None else 7
+        snippet_limit = 7_000 if symbol_id is not None else 1_200
+        for symbol in symbols:
+            if symbol.start_line is None:
+                continue
             snippet = read_code_excerpt(
-                checkout_path, symbol.path, symbol.start_line, line_count=7
+                checkout_path,
+                symbol.path,
+                symbol.start_line,
+                line_count=line_count,
             )
             if not snippet:
                 continue
@@ -166,15 +228,11 @@ async def search_code_graph(
                     "path": symbol.path,
                     "symbol": symbol.name,
                     "start_line": symbol.start_line,
-                    "end_line": symbol.start_line + 6,
+                    "end_line": symbol.start_line + snippet.count("\n") - 1,
                     "pr_id": str(selected_pr.id) if selected_pr else None,
                     "pr_number": selected_pr.number if selected_pr else None,
-                    "snippet": snippet[:1200],
+                    "snippet": snippet[:snippet_limit],
                 }
             )
-    return {
-        "query": text,
-        "symbols": symbols,
-        "relations": relations,
-        "documents": documents,
-    }
+    result["documents"] = documents
+    return result

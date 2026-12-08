@@ -1,6 +1,6 @@
 import os
 from datetime import datetime, timedelta, timezone
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import create_engine
@@ -190,6 +190,68 @@ async def test_code_graph_indexes_symbols_and_relations(tmp_path) -> None:
     assert any(
         item["relation_type"] == "calls" for item in result["relations"]
     )
+
+
+@pytest.mark.asyncio
+async def test_code_graph_focus_uses_default_scope_and_file_locations(
+    tmp_path,
+) -> None:
+    db = _db_session()
+    user = _user(db)
+    repo = _repo(db)
+    repo.default_branch = "main"
+    repo.local_path = str(tmp_path)
+    (tmp_path / "module.ts").write_text(
+        "import { resolveTask } from './tasks';\n\n"
+        "export const taskName = 'default';\n\n"
+        "export function handleTask() { return resolveTask(); }\n",
+        encoding="utf-8",
+    )
+    _sync_code_graph(db, repo, tmp_path, branch="main", commit_sha="base")
+    _sync_code_graph(
+        db,
+        repo,
+        tmp_path,
+        branch="topic",
+        commit_sha="head",
+        pr_id=uuid4(),
+        pr_number=42,
+    )
+    db.commit()
+
+    listing = await search_code_graph(
+        repo.id,
+        q="TASK",
+        scope="default",
+        include_details=False,
+        limit=20,
+        db=db,
+        _user=user,
+    )
+    assert listing["total_symbols"] == 2
+    assert not listing["relations"] and not listing["documents"]
+    assert {item.pr_id for item in listing["symbols"]} == {None}
+    variable = next(
+        item for item in listing["symbols"] if item.kind == "const"
+    )
+    assert variable.start_line == 3
+
+    detail = await search_code_graph(
+        repo.id,
+        q="",
+        scope="default",
+        symbol_id=variable.id,
+        limit=20,
+        db=db,
+        _user=user,
+    )
+    assert detail["symbols"] == [variable]
+    assert "3: export const taskName" in detail["documents"][0]["snippet"]
+    assert all(item["pr_id"] is None for item in detail["relations"])
+    assert {
+        (item["relation_type"], item["target_name"], item["metadata"]["line"])
+        for item in detail["relations"]
+    } == {("imports", "./tasks", 1), ("calls", "resolveTask", 5)}
 
 
 def test_pr_snapshot_live_search_is_pr_scoped(tmp_path) -> None:

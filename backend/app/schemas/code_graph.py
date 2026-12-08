@@ -25,6 +25,7 @@ class CodeSymbolResponse(BaseModel):
 
 class CodeGraphSearchResponse(BaseModel):
     query: str
+    total_symbols: int
     symbols: list[CodeSymbolResponse]
     relations: list[dict]
     documents: list[dict]

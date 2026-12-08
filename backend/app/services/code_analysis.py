@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import uuid
+from bisect import bisect_right
 from pathlib import Path
 from urllib.parse import quote, urlparse, urlunparse
 
@@ -89,15 +90,20 @@ TEXT_FILENAMES = {
 }
 
 PY_SYMBOL_RE = re.compile(
-    r"^\s*(def|class)\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE
+    r"^[ \t]*(?:async[ \t]+)?(def|class)[ \t]+([A-Za-z_][A-Za-z0-9_]*)",
+    re.MULTILINE,
 )
 TS_SYMBOL_RE = re.compile(
-    r"^\s*(?:export\s+)?(?:async\s+)?(?:function|class|interface|type|const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)",
+    r"^[ \t]*(?:export[ \t]+(?:default[ \t]+)?)?(?:async[ \t]+)?"
+    r"(function|class|interface|type|const|let|var|enum)[ \t]+"
+    r"([A-Za-z_$][A-Za-z0-9_$]*)",
     re.MULTILINE,
 )
 CALL_RE = re.compile(r"\b([A-Za-z_][$A-Za-z0-9_]*)\s*\(")
 IMPORT_RE = re.compile(
-    r"^\s*(?:from\s+([\w.\/-]+)\s+import|import\s+([\w.\/-]+)|import\s+.*?\s+from\s+['\"]([^'\"]+)['\"])",
+    r"^[ \t]*(?:import[ \t]+(?:[^;\r\n]*?[ \t]+from[ \t]+)?"
+    r"['\"]([^'\"\r\n]+)['\"]|from[ \t]+([\w./-]+)[ \t]+import"
+    r"|import[ \t]+([\w./-]+))",
     re.MULTILINE,
 )
 
@@ -283,20 +289,10 @@ def _symbol_matches(path: Path, text: str) -> list[dict[str, object]]:
             )
     elif path.suffix.lower() in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}:
         for match in TS_SYMBOL_RE.finditer(text):
-            declaration = match.group(0)
-            kind = (
-                "class"
-                if "class " in declaration
-                else "interface"
-                if "interface " in declaration
-                else "type"
-                if "type " in declaration
-                else "function"
-            )
             matches.append(
                 {
-                    "name": match.group(1),
-                    "kind": kind,
+                    "name": match.group(2),
+                    "kind": match.group(1),
                     "language": language,
                     "start_line": _line_for_offset(text, match.start()),
                 }
@@ -381,11 +377,8 @@ def _sync_code_graph(
         if not text:
             continue
         relative_path = path.relative_to(checkout_path).as_posix()
-        import_targets = [
-            next((part for part in match.groups() if part), "")
-            for match in IMPORT_RE.finditer(text)
-        ]
-        for target in [item for item in import_targets if item]:
+        for match in IMPORT_RE.finditer(text):
+            target = next(part for part in match.groups() if part)
             db.add(
                 CodeRelation(
                     repo_id=repo.id,
@@ -396,16 +389,21 @@ def _sync_code_graph(
                     branch=branch,
                     pr_id=pr_id,
                     pr_number=pr_number,
-                    meta={},
+                    meta={"line": _line_for_offset(text, match.start())},
                 )
             )
         local_symbols = [
             row for row in symbol_rows if row.path == relative_path
         ]
         source = local_symbols[0] if local_symbols else None
+        declarations = {(row.name, row.start_line) for row in local_symbols}
+        line_starts = [match.end() for match in re.finditer("\n", text)]
         seen_calls: set[str] = set()
         for match in CALL_RE.finditer(text):
             target_name = match.group(1)
+            line = bisect_right(line_starts, match.start()) + 1
+            if (target_name, line) in declarations:
+                continue
             if target_name in seen_calls or target_name in {
                 "if",
                 "for",
@@ -431,7 +429,7 @@ def _sync_code_graph(
                     branch=branch,
                     pr_id=pr_id,
                     pr_number=pr_number,
-                    meta={"line": _line_for_offset(text, match.start())},
+                    meta={"line": line},
                 )
             )
     return len(symbol_rows)

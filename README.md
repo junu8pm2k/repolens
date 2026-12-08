@@ -122,7 +122,7 @@ Python 源码和测试遵循根目录 `AGENTS.md` 中的 PEP 8 约定。安装�
 
 从「项目知识」选择仓库后，可在详情页上传和管理文档、测试召回、调整设置，以及在「知识问答」中查看带引用的回答。旧 `/rag` 地址会打开项目列表，选中项目后直接进入知识问答。
 
-项目内置了与第 7.1 节流程一一对应的完整 RAG 系统：知识库创建向导、文档解析、段落感知切片、Embedding、向量/关键词混合检索、重排、召回测试、问答工作室、上下文组装、基于证据生成和编号引用。支持 TXT、Markdown、PDF、DOCX、JSON、CSV 与日志文件；重复文件会按 SHA-256 跳过。
+项目内置了端到端的完整 RAG 系统：知识库创建向导、文档解析、段落感知切片、Embedding、向量/关键词混合检索、重排、召回测试、问答工作室、上下文组装、基于证据生成和编号引用。支持 TXT、Markdown、PDF、DOCX、JSON、CSV 与日志文件；重复文件会按 SHA-256 跳过。
 
 对话链路采用混合 RAG：`ContextAssembler` 会在调用 ChatAgent 前按原始问题检索并注入证据；进入推理循环后，模型仍可把 `rag.search_similar_documents` 当作工具，改写查询、连续补查不同资料，并根据多次工具结果交叉验证答案。
 
@@ -162,7 +162,7 @@ POST /api/rag/{repo_id}/reindex
 
 默认 Judge 复用 `LLM_API_KEY`、`LLM_BASE_URL` 和 `LLM_MODEL`。可通过 `.env` 中的 `RAGAS_JUDGE_API_KEY`、`RAGAS_JUDGE_BASE_URL`、`RAGAS_JUDGE_MODEL` 单独配置。固定评测集位于 `docs/datas/evals/`，运行前会检查预期文档是否已在所选仓库完成索引。
 
-要运行「知识库问答」评测集，先在「项目知识」上传 `docs/examples/rag_chapter_07/` 中的五份资料，再从「RAG 评测」页选择同一个仓库和该评测集。它有 9 道固定题。跨文档题要求命中全部预期来源，冲突题检查新旧阈值，拒答题仅计入硬规则。页面支持分别运行 Top-K 2、3、4 并查看各次结果。
+要运行「知识库问答」评测集，先在「项目知识」上传 `docs/examples/rag_quality_gate/` 中的五份资料，再从「RAG 评测」页选择同一个仓库和该评测集。它有 9 道固定题。跨文档题要求命中全部预期来源，冲突题检查新旧阈值，拒答题仅计入硬规则。页面支持分别运行 Top-K 2、3、4 并查看各次结果。
 
 通过 API 提交时可使用以下请求。
 
@@ -174,7 +174,7 @@ Content-Type: application/json
   "repo_id": "<repository-uuid>",
   "run_judge": true,
   "top_k": 3,
-  "suite_id": "chapter-07-quality-gate"
+  "suite_id": "rag-quality-gate"
 }
 ```
 

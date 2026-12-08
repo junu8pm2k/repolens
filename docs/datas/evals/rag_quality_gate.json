@@ -1,5 +1,5 @@
 {
-  "name": "chapter-07-quality-gate",
+  "name": "rag-quality-gate",
   "label": "知识库问答",
   "description": "验证关键事实、跨文档证据、证据不足时的拒答及新旧规则冲突。",
   "schema_version": 2,

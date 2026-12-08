@@ -180,22 +180,20 @@ def test_hard_rules_enforce_required_forbidden_and_output_format() -> None:
     assert hard["answer_pattern_matched"] is False
 
 
-def test_chapter_suite_resolves_all_five_sources_in_the_selected_repo() -> (
-    None
-):
+def test_rag_quality_gate_suite_resolves_all_five_sources_in_repo() -> None:
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
     docs_dir = (
         Path(__file__).resolve().parents[3]
         / "docs"
         / "examples"
-        / "rag_chapter_07"
+        / "rag_quality_gate"
     )
     docs = sorted(docs_dir.glob("*.md"))
     assert len(docs) == 5
     with sessionmaker(bind=engine)() as db:
         repo = Repository(
-            owner="local", name="course", full_name="local/course"
+            owner="local", name="knowledge", full_name="local/knowledge"
         )
         other = Repository(
             owner="local", name="other", full_name="local/other"
@@ -214,7 +212,7 @@ def test_chapter_suite_resolves_all_five_sources_in_the_selected_repo() -> (
                 )
             )
         db.flush()
-        suite_id = "chapter-07-quality-gate"
+        suite_id = "rag-quality-gate"
         listed = next(
             suite
             for suite in list_eval_suites(db, repo.id)

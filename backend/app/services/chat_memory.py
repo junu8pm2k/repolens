@@ -553,6 +553,59 @@ class EvidenceStore:
             )
         self.db.flush()
 
+    def _find_named_section(
+        self, repo_id: uuid.UUID, query: str, limit: int
+    ) -> dict[str, Any] | None:
+        if not re.search(
+            r"(?:只|仅)(?:回答|讨论|概括|总结)(?:该|这[一个]?)?(?:章节|节)"
+            r"|\bfocus on (?:that|this) section\b",
+            query,
+            re.IGNORECASE,
+        ):
+            return None
+        titles = re.findall(r'《([^《》]+)》|"([^"\n]+)"', query)
+        if len(titles) != 1:
+            return None
+        title = (titles[0][0] or titles[0][1]).strip()
+        chunk_limit = min(limit, 8)
+        docs = (
+            self.db.query(Document)
+            .filter(
+                Document.repo_id == repo_id,
+                Document.source_type.in_(("project_doc", "knowledge_file")),
+                Document.title == title,
+            )
+            .limit(chunk_limit + 1)
+            .all()
+        )
+        if not docs or len(docs) > chunk_limit:
+            return None
+        section_keys = {
+            (doc.source_type, doc.source_id, (doc.meta or {}).get("parent_id"))
+            for doc in docs
+        }
+        if len(section_keys) != 1 or (
+            len(docs) > 1 and not (docs[0].meta or {}).get("parent_id")
+        ):
+            return None
+        docs.sort(key=lambda doc: (doc.meta or {}).get("child_index") or 0)
+        parts = dict.fromkeys(doc.content.strip() for doc in docs)
+        text = "\n\n".join(part for part in parts if part)
+        if not text:
+            return None
+        doc = docs[0]
+        snippet = clip_to_token_budget(text, 1_800)
+        return {
+            "id": str(doc.id),
+            "title": doc.title,
+            "source_type": doc.source_type,
+            "source_id": str(doc.source_id),
+            "snippet": f"来源 ID {doc.source_id}\n{snippet}",
+            "score": 1.0,
+            "metadata": doc.meta or {},
+            "retrieval": {"sources": ["exact_section_title"]},
+        }
+
     def search(
         self,
         repo_id: uuid.UUID | None,
@@ -566,6 +619,9 @@ class EvidenceStore:
         results: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
         if repo_id:
+            named_section = self._find_named_section(repo_id, query, limit)
+            if named_section is not None:
+                return [named_section]
             try:
                 rag_results = search_similar_documents(
                     self.db,

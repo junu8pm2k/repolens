@@ -10,10 +10,12 @@ from app.db.models import (
     ChatMessage,
     ChatSession,
     Conversation,
+    Document,
     RecallEvent,
     Repository,
 )
 from app.db.session import Base
+from app.services.agents.chat_agent import ChatAgent
 from app.services.chat_memory import (
     ContextAssembler,
     EvidenceStore,
@@ -82,6 +84,60 @@ def test_document_question_keeps_prefetch_available(monkeypatch):
     assert assembled.evidence == evidence
     assert "部署手册" in assembled.system_context
     db.close()
+
+
+def test_named_section_prefetch_keeps_facts_beyond_search_preview(
+    monkeypatch,
+):
+    with _db() as db:
+        repo, conversation = _scope(db)
+        source_id = uuid.uuid4()
+        title = "运行手册 · 重启恢复"
+        lead = "服务保存脱敏的活动记录。\n" * 42
+        recovery = "重启后将不确定的操作标记为 unknown，等待人工核对。"
+        for index, text in [(1, recovery), (0, lead)]:
+            db.add(
+                Document(
+                    repo_id=repo.id,
+                    source_id=source_id,
+                    source_type="project_doc",
+                    title=title,
+                    content=text,
+                    meta={"parent_id": "restart", "child_index": index},
+                )
+            )
+        db.add(
+            Document(
+                repo_id=repo.id,
+                source_id=source_id,
+                source_type="project_doc",
+                title="运行手册 · 部署",
+                content="部署章节内容。",
+            )
+        )
+        db.flush()
+        monkeypatch.setattr(
+            "app.services.chat_memory.search_similar_documents",
+            lambda *args, **kwargs: pytest.fail("Unexpected broad search"),
+        )
+
+        assembled = ContextAssembler(db).assemble(
+            repo, conversation, f"请概括《{title}》，只回答该章节。"
+        )
+
+        assert [item["title"] for item in assembled.evidence] == [title]
+        assert (
+            assembled.evidence[0]["snippet"]
+            == f"来源 ID {source_id}\n{lead.rstrip()}\n\n{recovery}"
+        )
+        trace = ChatAgent()._initial_evaluation_trace(
+            f"请概括《{title}》，只回答该章节。",
+            {"evidence": assembled.evidence},
+        )
+        assert str(source_id) in trace["retrievals"][0]["contexts"][0]
+        assert recovery in assembled.system_context
+        assert str(source_id) in assembled.system_context
+        assert "部署章节内容" not in assembled.system_context
 
 
 def test_greeting_does_not_reactivate_an_old_investigation():

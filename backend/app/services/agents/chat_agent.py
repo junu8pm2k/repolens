@@ -367,6 +367,13 @@ class ChatAgent(BaseAgent):
             if isinstance(context.get("evidence"), list)
             else []
         )
+        if any(
+            isinstance(item, dict)
+            and "exact_section_title"
+            in (item.get("retrieval") or {}).get("sources", [])
+            for item in prefetched_evidence
+        ):
+            state["citations"] = self._prefetched_evidence_citations(state)
         retrieval_policy = (context.get("compression_stats") or {}).get(
             "pre_retrieval"
         ) or {}
@@ -1585,7 +1592,11 @@ class ChatAgent(BaseAgent):
             f"Related Evidence] 是根据原始问题完成的调用前检索。如果这些证据不"
             f"足、互相冲突，或问题包含多个子问题，请改写为更具体的 query 调用 "
             f"rag.search_similar_documents；可以用不同 query 连续补查，并在最"
-            f"终回答前比较多次 tool_result。\n\n工作流硬性规则：如果用户请求多"
+            f"终回答前比较多次 tool_result。用户明确限定单个章节，且预检索已经"
+            f"给出该章节的事实和来源时，用简洁的要点概括，合并相近事实，保留"
+            f"主要结论和必要的限定条件，并引用来源。说明字段、条件或限制时写明"
+            f"各自适用的对象，避免把某一项的规则套到并列的另一项。\n\n"
+            f"工作流硬性规则：如果用户请求多"
             f" Agent 审查、合并就绪度、当前阻塞、工程状态、跨 Agent 综合，或依"
             f"赖 Issue、PR、CI 与仓库证据共同判断的决策，必须先调用 workflow."
             f"run_engineering_review，再给出最终建议。\n\n分配硬性规则：如果用"

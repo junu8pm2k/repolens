@@ -12,7 +12,7 @@ const navItems = [
   { href: "/action-drafts", label: "Drafts" },
   { href: "/workflow-runs", label: "Runs" },
   { href: "/workspaces", label: "Reports" },
-  { href: "/code-graph", label: "Code Graph" },
+  { href: "/project-diagrams", label: "项目图解" },
   { href: "/evals", label: "RAG 评测" }
 ];
 
